@@ -1215,7 +1215,7 @@ public sealed class MovementArbiter
         var elapsed = nowSec - _lastFloorProbeSec;
         if (elapsed < 2f)
             return elapsed is >= 0f and <= 0.3f && LastLockReason == MovementLockReason.MicroFloorRecovery
-                && _movement.IsOverrideActive && candidate == _floorExit
+                && _movement.IsOverrideActive && MatchesFloorExit(candidate, _floorExit)
                 && _navigation.IsGroundReady && _navigation.SessionEpoch == _floorExitEpoch;
 
         var start = new Vector2(player.X, player.Z);
@@ -1252,6 +1252,16 @@ public sealed class MovementArbiter
         _floorExitEpoch = _navigation.SessionEpoch;
         _movement.MoveTowards(target, 0.1f);
         return _movement.IsOverrideActive;
+    }
+
+    // 精修点和地面采样高度可在同格内轻微变化。始终比对首帧候选，不累积漂移，也不改写已核验的移动终点。
+    private static bool MatchesFloorExit(Vector3 candidate, Vector3 initial)
+    {
+        static float Cell(float coordinate) => MathF.Floor(coordinate / Mechanics.DynamicFloorGrid.CellSizeYalms);
+
+        return MathF.Abs(candidate.Y - initial.Y) <= 0.5f
+            && HorizontalDistance(candidate, initial) <= 0.25f
+            && Cell(candidate.X) == Cell(initial.X) && Cell(candidate.Z) == Cell(initial.Z);
     }
 
     private MovementArbiterDecision DriveMicroMovement(

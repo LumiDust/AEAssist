@@ -1315,8 +1315,8 @@ public sealed partial class DutyFlowService : IFrameworkUpdate, IMacroMovementSo
             || _auras.IsPlayerOccupied()
             || _actions.AnimationLock > 0f
             || IsMovementBlockedExternally()
-            // 纯地面停步仍计入防卡时间，但要等恢复移动后再消耗疾跑。
-            || _movementArbiter?.LastLockReason == MovementLockReason.MicroIdleFloor
+            // 地面停步和短步脱困仍计入防卡时间，等宏观寻路恢复后再消耗疾跑。
+            || _movementArbiter?.LastLockReason is MovementLockReason.MicroIdleFloor or MovementLockReason.MicroFloorRecovery
             || (nowSec - _lastSprintAttemptSec) < SprintAttemptThrottleSec)
         {
             return;

@@ -481,9 +481,10 @@ public sealed class UpdateRequestBudgetTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void P5AttemptedRequest_ThenP10MacroSprintWaits_AndNextUpdateSprintFires(bool idleFloorHold)
+    [InlineData(MovementLockReason.Idle)]
+    [InlineData(MovementLockReason.MicroIdleFloor)]
+    [InlineData(MovementLockReason.MicroFloorRecovery)]
+    public void P5AttemptedRequest_ThenP10MacroSprintWaits_AndNextUpdateSprintFires(MovementLockReason floorLock)
     {
         Directory.CreateDirectory(Path.Combine(_rootDir, "flows"));
         File.WriteAllText(Path.Combine(_rootDir, "flows", "1208.flow.json"), """
@@ -547,16 +548,22 @@ public sealed class UpdateRequestBudgetTests : IDisposable
         }
         Assert.True(sawSprintRequest, "DutyFlow never requested sprint.");
 
-        if (idleFloorHold)
+        if (floorLock != MovementLockReason.Idle)
         {
             var arbiter = provider.GetRequiredService<MovementArbiter>();
+            var collision = Assert.IsType<MockMemApiCollision>(provider.GetRequiredService<IMemApiCollision>());
+            collision.IsAvailable = true;
+            collision.SetFloorEvaluator((_, _) => (true, 1f, Vector3.UnitY, 0UL));
             var hold = MicroMovementRequest.None with
             {
                 HoldPosition = true, FloorConstraint = MicroFloorConstraint.IdleFloorOnlyHold,
-                IntentKind = MicroIntentKind.IdleFloorHold
+                IntentKind = MicroIntentKind.IdleFloorHold,
+                FloorExitCandidate = floorLock == MovementLockReason.MicroFloorRecovery
+                    ? world.Player.PositionYalms + Vector3.UnitX
+                    : null
             };
             arbiter.Update(world.Player.PositionYalms, hold, duty.LatestMacroRequest, 1f);
-            Assert.Equal(MovementLockReason.MicroIdleFloor, arbiter.LastLockReason);
+            Assert.Equal(floorLock, arbiter.LastLockReason);
             Assert.Equal(MovementMacroBlockKind.None, arbiter.MacroBlockKind);
             world.Advance(100);
             using (var held = FrameworkUpdateScope.EnterPipeline())
@@ -567,7 +574,8 @@ public sealed class UpdateRequestBudgetTests : IDisposable
                 Assert.False(held.Scope!.ActionRequestAttempted);
                 Assert.Equal(0f, actions.GetCooldownMs(SharedCombatFacts.SprintActionId));
             }
-            arbiter.ReleaseMicroOwnership();
+            arbiter.Update(world.Player.PositionYalms, MicroMovementRequest.None, duty.LatestMacroRequest, 1.1f);
+            Assert.Equal(MovementLockReason.MacroNavex, arbiter.LastLockReason);
         }
 
         // 下一次 Update 中 P5 未尝试请求：P10 流程不阻塞，宏观疾跑正常提交。

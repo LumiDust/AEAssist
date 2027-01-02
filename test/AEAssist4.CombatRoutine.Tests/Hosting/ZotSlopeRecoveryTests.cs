@@ -52,6 +52,62 @@ public sealed class ZotSlopeRecoveryTests
     }
 
     [Theory]
+    [InlineData(0.07f, 0.06f, 0.12f, true)]
+    [InlineData(-0.25f, 0f, 0.5f, true)]
+    [InlineData(-0.20f, 0.16f, 0f, false)]
+    [InlineData(0f, 0f, -0.51f, false)]
+    public void RefinedFloorExitKeepsOnlyTheOriginalVerifiedStep(float dx, float dz, float dy, bool continues)
+    {
+        var start = new Vector3(87.43f, -457.96f, -7.59f);
+        var first = new Vector2(88.125f, -6.875f);
+        var world = new SimulatedCombatWorld();
+        world.SetPlayer(world.Player with { PositionYalms = start });
+        var movement = new CountingMovement(new MockMemApiMovement(world));
+        var nav = new MockMemApiNavigation(world);
+        var collision = new MockMemApiCollision { IsAvailable = true };
+        collision.SetFloorEvaluator((xz, _) => (true, start.Y + 0.72f * Vector2.Distance(xz, new(start.X, start.Z)), Vector3.UnitY, 0UL));
+        var arbiter = new MovementArbiter(movement, nav, collision: collision);
+        var macro = new MacroMovementRequest(true, new(100.66f, -450.106f, -30.615f));
+        var initial = FloorHold(start, first);
+        Assert.True(arbiter.Update(start, initial, macro, 1f).LocalMovementActive);
+        var original = movement.DesiredDestination;
+        var rays = collision.RaycastCount;
+        var queries = nav.SpatialQueryCount;
+
+        // 玩家尚未跨过格角，下一帧精修点和格心采样高度都可能变化。
+        var moved = new Vector3(87.465f, -457.93f, -7.57f);
+        world.SetPlayer(world.Player with { PositionYalms = moved });
+        var refined = FloorHold(moved, first + new Vector2(dx, dz),
+            tier: SolveTier.L2AnalyticRefined, floorY: -457.22064f + dy);
+        Assert.NotNull(refined.FloorExitCandidate);
+        Assert.Equal(continues, arbiter.Update(moved, refined, macro, 1.04f).LocalMovementActive);
+        Assert.Equal(continues ? original : null, movement.DesiredDestination);
+        Assert.False(arbiter.Update(moved, initial, macro, continues ? 1.31f : 1.08f).LocalMovementActive);
+        Assert.Equal(1, movement.MoveCount);
+        Assert.Equal(rays, collision.RaycastCount);
+        Assert.Equal(queries, nav.SpatialQueryCount);
+    }
+
+    [Fact]
+    public void ShortStepCannotFollowARefinementAcrossTheZeroCellBoundary()
+    {
+        var start = new Vector3(-0.001f, -457.9f, -7.59f);
+        var world = new SimulatedCombatWorld();
+        world.SetPlayer(world.Player with { PositionYalms = start });
+        var movement = new MockMemApiMovement(world);
+        var collision = new MockMemApiCollision { IsAvailable = true };
+        collision.SetFloorEvaluator((xz, _) => (true, start.Y + 0.72f * Vector2.Distance(xz, new(start.X, start.Z)), Vector3.UnitY, 0UL));
+        var arbiter = new MovementArbiter(movement, new MockMemApiNavigation(world), collision: collision);
+        var macro = new MacroMovementRequest(true, new(10f, -450f, -30f));
+        var initial = FloorHold(start, new(0.04f, -6.875f));
+        Assert.True(arbiter.Update(start, initial, macro, 1f).LocalMovementActive);
+        // 即使横向只差 0.08 码，向下取整后也从第 0 格切到了第 -1 格。
+        var crossed = initial with { FloorExitCandidate = new Vector3(-0.04f, -457.22064f, -6.875f) };
+        Assert.False(arbiter.Update(start, crossed, macro, 1.04f).LocalMovementActive);
+        Assert.False(movement.IsOverrideActive);
+    }
+
+    [Theory]
     [InlineData("unknown")]
     [InlineData("unknown side")]
     [InlineData("blocked corner")]
@@ -162,7 +218,29 @@ public sealed class ZotSlopeRecoveryTests
         return services.BuildServiceProvider();
     }
 
-    private static MicroMovementRequest FloorHold(Vector3 start, Vector2 next, string? obstruction = null)
+    private sealed class CountingMovement(MockMemApiMovement inner) : IMemApiMovement
+    {
+        public int MoveCount { get; private set; }
+        public bool IsOverrideActive => inner.IsOverrideActive;
+        public Vector3? DesiredDirection => inner.DesiredDirection;
+        public Vector3? DesiredDestination => inner.DesiredDestination;
+        public void MoveTowards(Vector3 worldDestination, float arrivalToleranceYalms = 0.3f)
+        {
+            MoveCount++;
+            inner.MoveTowards(worldDestination, arrivalToleranceYalms);
+        }
+        public void MoveInDirection(Vector3 worldDirection) => inner.MoveInDirection(worldDirection);
+        public void SetFacing(float radians) => inner.SetFacing(radians);
+        public void Stop() => inner.Stop();
+        public bool TryJump() => inner.TryJump();
+        public float? GetMovementSpeed() => inner.GetMovementSpeed();
+        public bool IsManualMovementActive() => inner.IsManualMovementActive();
+        public bool IsMovementLocked() => inner.IsMovementLocked();
+        public bool TrySetPosition(Vector3 worldPosition) => inner.TrySetPosition(worldPosition);
+    }
+
+    private static MicroMovementRequest FloorHold(Vector3 start, Vector2 next, string? obstruction = null,
+        SolveTier tier = SolveTier.L0Analytic, float floorY = -457.22064f)
     {
         // 佐特塔 pull_4 的两次实测坐标。模拟动态地格正东格心受阻、角色在格角，直连先跨 X 再跨 Z。
         var xz = new Vector2(start.X, start.Z);
@@ -175,7 +253,7 @@ public sealed class ZotSlopeRecoveryTests
         if (obstruction != "unknown side")
             Assert.True(floor.SetCellState(px, pz + 1, obstruction == "blocked corner"
                 ? DynamicFloorCellState.Blocked : DynamicFloorCellState.Walkable, start.Y));
-        Assert.True(floor.SetCellState(next, DynamicFloorCellState.Walkable, -457.22064f));
+        Assert.True(floor.SetCellState(next, DynamicFloorCellState.Walkable, floorY));
         if (obstruction == "wall")
             Assert.True(floor.SetBarrierBetween(px, pz, px + 1, pz, blocked: true));
         if (obstruction == "wall on other axis")
@@ -193,7 +271,7 @@ public sealed class ZotSlopeRecoveryTests
             Domain = domain,
             Result = new SolverResult
             {
-                Tier = SolveTier.L0Analytic, PlanNeedsMove = true, NeedsMove = true,
+                Tier = tier, PlanNeedsMove = true, NeedsMove = true,
                 NextWaypoint = next, TargetPoint = next
             }
         };
