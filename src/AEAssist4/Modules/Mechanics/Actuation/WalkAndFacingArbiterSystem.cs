@@ -414,7 +414,12 @@ internal static class WalkAndFacingArbiterSystem
                     : MicroFloorConstraint.None,
                 IntentKind: isIdleFloorOnlyContext
                     ? MicroIntentKind.IdleFloorHold
-                    : MicroIntentKind.HazardAvoidance);
+                    : MicroIntentKind.HazardAvoidance)
+            {
+                FloorExitCandidate = isExemptableIdleFloorHold
+                    ? FindFloorExitCandidate(in domain, in result, playerXZ)
+                    : null
+            };
         }
 
         return MicroMovementRequest.None;
@@ -470,6 +475,35 @@ internal static class WalkAndFacingArbiterSystem
         return corridor.GetCellState(next) == WalkableCellState.Walkable
             && floor.ContainsConfirmedReachableWalkable(next, true)
             && floor.CanExitToConfirmedFloor(playerXZ, next);
+    }
+
+    // 角色恰在格角时，直线可能擦过一个格心受阻的邻格。此处只提供候选点，
+    // 必须由仲裁器按角色的实际位置复查整段地面、实体墙和导航网格。
+    private static Vector3? FindFloorExitCandidate(in WalkableDomain domain, in SolverResult result, Vector2 start)
+    {
+        var end = result.NextWaypoint;
+        if (!result.NeedsMove || result.Tier is not (SolveTier.L0Analytic or SolveTier.L2AnalyticRefined)
+            || Vector2.DistanceSquared(start, end) > DynamicFloorGrid.CellSizeYalms * DynamicFloorGrid.CellSizeYalms
+            || domain.CorridorPatch is not { } corridor || domain.FloorGrid is not { HasData: true } floor
+            || corridor.GetCellState(start) != WalkableCellState.Blocked
+            || corridor.GetCellState(end) != WalkableCellState.Walkable
+            || !floor.TryWorldToCell(start, out var x, out var z) || !floor.TryWorldToCell(end, out var nx, out var nz)
+            || x == nx || z == nz || floor.GetCellState(x, z) == DynamicFloorCellState.Unknown
+            || !floor.ContainsConfirmedReachableWalkable(end, true))
+            return null;
+
+        // 两个正交邻格都须已采样，至少一侧可走，四条边均不能有已知墙。
+        var sideX = floor.GetCellState(nx, z);
+        var sideZ = floor.GetCellState(x, nz);
+        var viaX = new Vector2(end.X, start.Y);
+        var viaZ = new Vector2(start.X, end.Y);
+        if (sideX == DynamicFloorCellState.Unknown || sideZ == DynamicFloorCellState.Unknown
+            || (sideX != DynamicFloorCellState.Walkable && sideZ != DynamicFloorCellState.Walkable)
+            || !floor.IsSegmentClearOfWalls(start, viaX) || !floor.IsSegmentClearOfWalls(viaX, end)
+            || !floor.IsSegmentClearOfWalls(start, viaZ) || !floor.IsSegmentClearOfWalls(viaZ, end))
+            return null;
+
+        return new Vector3(end.X, floor.GetFloorY(nx, nz), end.Y);
     }
 
     private static bool IsIdleCorridorFloorConflict(in WalkableDomain domain, Vector2 playerXZ, float nowSec) =>

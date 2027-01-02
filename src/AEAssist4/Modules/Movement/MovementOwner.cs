@@ -124,6 +124,9 @@ public readonly record struct MicroMovementRequest(
     /// <summary>Empty micro movement request.</summary>
     public static MicroMovementRequest None => default;
 
+    /// <summary>纯地面停步时待复核的相邻落点。不可直接用作移动指令。</summary>
+    internal Vector3? FloorExitCandidate { get; init; }
+
     /// <summary>
     /// Builds a micro movement request from solver output and current player height.
     /// IsActive is true ONLY when the solver actually requires displacement (never solely because a hazard exists).
